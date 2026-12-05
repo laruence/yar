@@ -57,7 +57,9 @@ if test "$PHP_YAR" != "no"; then
     CURL_DIR=$PHP_CURL/include
   else
     AC_MSG_CHECKING(for cURL in default path)
-    for i in /usr/include /usr/local/include /usr/include/x86_64-linux-gnu; do
+    dnl The Debian-like systems install the headers in the multiarch directory of the architecture (for example /usr/include/aarch64-linux-gnu)
+    yar_multiarch=`$CC -print-multiarch 2>/dev/null`
+    for i in /usr/include /usr/local/include /usr/include/x86_64-linux-gnu /usr/include/$yar_multiarch; do
       if test -r $i/curl/easy.h; then
         CURL_DIR=$i
         AC_MSG_RESULT(found in $i)
