@@ -11,6 +11,7 @@ jobs:
     name: "Linux PHP ${{ matrix.php }} (${{ matrix.ts }})"
     runs-on: "ubuntu-latest"
     strategy:
+      fail-fast: false
       matrix:
         php: ["7.0", "7.3", "7.4", "8.0", "8.3", "8.4", "8.5", "8.6"]
         ts: ["nts"]
