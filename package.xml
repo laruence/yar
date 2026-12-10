@@ -10,11 +10,11 @@
   <email>laruence@php.net</email>
   <active>yes</active>
  </lead>
- <date>2026-08-06</date>
- <time>22:00:00</time>
+ <date>2026-12-10</date>
+ <time>11:18:12</time>
  <version>
-  <release>2.4.0</release>
-  <api>2.4.0</api>
+  <release>2.4.1</release>
+  <api>2.4.1</api>
  </version>
  <stability>
   <release>stable</release>
@@ -22,14 +22,14 @@
  </stability>
  <license uri="http://www.php.net/license">PHP</license>
  <notes>
-	 - Added yar.ssl_verify to make TLS certificate verification configurable
-	 - Kept persistent curl connections in the persistent resource list
-	 - Rejected non-public methods in the server dispatcher
-	 - Fixed use-after-free (dangling offset) in REALLOC_BUF_IF_EXCEED
-	 - Fixed size_t underflow when request body is shorter than the protocol header
-	 - Hardened protocol parsing: body length clamping, bounds checks, payload type checks
-	 - Fixed YAR_OPT_PROXY passing the connect timeout to CURLOPT_PROXY
-	 - Fixed issue #175 where Yar_Server::Info returns garbled output.
+	 - Fixed leak and dangling call list of Yar_Concurrent_Client without loop()/reset()
+	 - Fixed curl handle leak on malformed URLs (dajiaohuang)
+	 - Fixed configure finding curl headers on non-x86_64 Debian (Teko012)
+	 - Fixed build with PHP 8.6 (Remi Collet)
+	 - Fixed getOpt/setOpt stack overflow on 64-bit Windows
+	 - Added YAR_ERR_FORBIDDEN
+	 - Added WSAPoll event loop on Windows
+	 - Added PHP PIE support
  </notes>
  <contents> 
   <dir name="/"> 
@@ -137,6 +137,7 @@
     <file name="068.phpt" role="test" />
     <file name="069.phpt" role="test" />
     <file name="070.phpt" role="test" />
+    <file name="072.phpt" role="test" />
     <file name="bug74867.phpt" role="test" />
     <file name="issue172.phpt" role="test" />
     <file name="issue175.phpt" role="test" />
@@ -169,6 +170,29 @@
    default="no" />
  </extsrcrelease>
  <changelog>
+  <release>
+   <date>2026-12-10</date>
+   <version>
+    <release>2.4.1</release>
+    <api>2.4.1</api>
+   </version>
+   <stability>
+    <release>stable</release>
+    <api>stable</api>
+   </stability>
+   <license uri="http://www.php.net/license">php license</license>
+   <notes>
+	   - Fixed leak and dangling call list of Yar_Concurrent_Client without loop()/reset()
+	   - Fixed curl handle leak on malformed URLs (dajiaohuang)
+	   - Fixed configure finding curl headers on non-x86_64 Debian (Teko012)
+	   - Fixed build with PHP 8.6 (Remi Collet)
+	   - Fixed getOpt/setOpt stack overflow on 64-bit Windows
+	   - Added YAR_ERR_FORBIDDEN
+	   - Added WSAPoll event loop on Windows
+	   - Added PHP PIE support
+   </notes>
+  </release>
+
   <release>
    <date>2026-08-06</date>
    <version>
