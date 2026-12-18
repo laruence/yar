@@ -11,7 +11,8 @@ if (!extension_loaded("yar")) {
 --FILE--
 <?php
 // NOTE: loop() with no calls returns TRUE. reset() with empty list returns TRUE.
-//       call() validates URI (must not be empty, must be http/https) and method.
+//       call() validates URI (must not be empty) and method, and accepts the
+//       http/https/tcp/unix schemes (tcp/unix go through the socket multi path).
 
 /* loop() with no calls queued returns TRUE immediately */
 var_dump(Yar_Concurrent_Client::loop());
@@ -23,8 +24,14 @@ var_dump(Yar_Concurrent_Client::reset());
 $r = Yar_Concurrent_Client::call("", "test");
 var_dump($r);
 
-/* call() with non-HTTP URI triggers warning (only HTTP in concurrent) */
+/* call() with tcp:// URI is now accepted (socket multi transport) and
+   returns a sequence number; clean it up so loop() stays a no-op below */
 $r = Yar_Concurrent_Client::call("tcp://localhost/", "test");
+var_dump($r);
+Yar_Concurrent_Client::reset();
+
+/* call() with an unsupported scheme triggers warning, returns NULL */
+$r = Yar_Concurrent_Client::call("ftp://localhost/", "test");
 var_dump($r);
 
 /* call() with empty method triggers warning */
@@ -46,8 +53,9 @@ bool(true)
 
 Warning: Yar_Concurrent_Client::call(): first parameter is expected to be a valid rpc server uri in %s057.php on line %d
 NULL
+int(1)
 
-Warning: Yar_Concurrent_Client::call(): only http protocol is supported in concurrent client for now in %s057.php on line %d
+Warning: Yar_Concurrent_Client::call(): unsupported protocol, only http/https/tcp/unix is supported in concurrent client in %s057.php on line %d
 NULL
 
 Warning: Yar_Concurrent_Client::call(): second parameter is expected to be a valid rpc api name in %s057.php on line %d

@@ -331,6 +331,14 @@ function raw_echo($str) {
 	return $str;
 }
 
+/* protocol-compliant echo: unlike raw_echo (which bypasses response() and
+   writes a bare string with no Yar header), str_echo() returns through the
+   normal server_handle -> response() path, so the client gets a well-formed
+   Yar response. Used to test large-payload recv fragmentation over TCP. */
+function str_echo($str) {
+	return $str;
+}
+
 function raw($header, $response) {
 	$res_str = serialize($response);
 	$header_str = gen_header($header);

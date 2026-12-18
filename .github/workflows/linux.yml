@@ -48,7 +48,7 @@ jobs:
             phpize
       - name: Build
         run: |
-            ./configure
+            ./configure --enable-epoll
       - name: Make
         run: |
             make

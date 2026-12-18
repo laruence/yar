@@ -36,6 +36,7 @@
 #include "yar_request.h"
 #include "yar_response.h"
 #include "yar_protocol.h"
+#include "transports/yar_socket.h"
 
 #if PHP_MAJOR_VERSION > 7
 #include "yar_arginfo.h"
@@ -447,7 +448,13 @@ static int php_yar_client_handle(yar_client_object *client, zend_string *method,
 		flags |= YAR_PROTOCOL_PERSISTENT;
 	}
 
-	/* This is tricky to pass options in, for custom headers */
+	/* This is tricky to pass options in, for custom headers.
+	 * NOTE: transport->open() reads the connect-timeout from *err_msg (cast
+	 * to void** as the options array). On failure open() calls
+	 * spprintf(err_msg, ...), which OVERWRITES the local `msg` pointer with
+	 * a freshly allocated error string — it does NOT efree the previous
+	 * *err_msg value, so client->options stays valid and is released by the
+	 * object destructor. We efree() the error string here. */
 	msg = (char*)client->options;
 	if (UNEXPECTED(!transport->open(transport, uri, flags, &msg))) {
 		php_yar_client_trigger_error(1, YAR_ERR_TRANSPORT, msg);
@@ -613,17 +620,55 @@ int php_yar_concurrent_client_handle(yar_call_data_t *entry) /* {{{ */ {
 	yar_transport_interface_t *transport;
 	yar_transport_multi_interface_t *multi;
 	int flags = 0;
+	yar_call_data_t *first = entry;
 
-	factory = php_yar_transport_get(ZEND_STRL("curl"));
+	/* pick transport by the first entry's scheme; mixed schemes in one
+	 * loop are rejected entry-by-entry below (curl_multi and the socket
+	 * event loop are two separate engines and cannot share one multi) */
+	if (first
+		&& (strncasecmp(ZSTR_VAL(first->uri), "tcp://", sizeof("tcp://") - 1) == 0
+			|| strncasecmp(ZSTR_VAL(first->uri), "unix://", sizeof("unix://") - 1) == 0)) {
+		factory = php_yar_transport_get(ZEND_STRL("sock"));
+	} else {
+		factory = php_yar_transport_get(ZEND_STRL("curl"));
+	}
+
+	/* socket transport 的 multi 接口仅在 --enable-epoll 编译时存在,否则
+	 * factory->multi 为 NULL。tcp:///unix:// 并发依赖 epoll 事件循环,没有
+	 * multi 就无法工作——这里显式报错并返回,而不是解引用 NULL 导致 segfault。
+	 * (curl transport 的 multi 始终存在,不受此影响。) */
+	if (factory->multi == NULL) {
+		php_yar_client_trigger_error(1, YAR_ERR_TRANSPORT,
+			"concurrent tcp/unix rpc requires the socket multi transport, "
+			"which needs yar built with --enable-epoll");
+		return 0;
+	}
+
 	multi = factory->multi->init();
 
 	while ((entry)) {
+		int is_socket;
+
+		is_socket = (strncasecmp(ZSTR_VAL(entry->uri), "tcp://", sizeof("tcp://") - 1) == 0
+			|| strncasecmp(ZSTR_VAL(entry->uri), "unix://", sizeof("unix://") - 1) == 0);
+
+		if (first
+			&& ((strncasecmp(ZSTR_VAL(first->uri), "tcp://", sizeof("tcp://") - 1) == 0
+					|| strncasecmp(ZSTR_VAL(first->uri), "unix://", sizeof("unix://") - 1) == 0) != is_socket)) {
+			php_error_docref(NULL, E_WARNING, "mixed transport schemes in one concurrent loop are not supported, skip '%s'", ZSTR_VAL(entry->uri));
+			entry = entry->next;
+			continue;
+		}
+
 		if (entry->parameters == NULL) {
 			ALLOC_HASHTABLE(entry->parameters);
 			zend_hash_init(entry->parameters, 0, NULL, NULL, 0);
-		} 
+		}
 
 		transport = factory->init();
+		/* flags 每轮重置,避免上一 entry 的 PERSISTENT 位泄漏到本 entry
+		 * (socket 路径会把 flags 烧进协议头,污染更明显)。 */
+		flags = 0;
 		if (entry->options && entry->options[YAR_OPT_PERSISTENT]) {
 			flags |= YAR_PROTOCOL_PERSISTENT;
 		}
@@ -631,15 +676,30 @@ int php_yar_concurrent_client_handle(yar_call_data_t *entry) /* {{{ */ {
 		if (!(request = php_yar_request_instance(entry->method, entry->parameters, entry->options))) {
 			transport->close(transport);
 			factory->destroy(transport);
+			multi->close(multi);
 			return 0;
 		}
 
+		/* transport->open() reads the connect-timeout from *err_msg (cast to
+		 * void** as the options array). On failure open() calls
+		 * spprintf(err_msg, ...) which OVERWRITES the local `msg` pointer with
+		 * a freshly allocated error string — it does NOT efree the previous
+		 * *err_msg value, so entry->options stays valid and is later released
+		 * by php_yar_calldata_dtor(). We efree() the error string here. */
 		msg = (char*)entry->options;
 		if (!transport->open(transport, entry->uri, flags, &msg)) {
 			php_yar_client_trigger_error(1, YAR_ERR_TRANSPORT, msg);
 			transport->close(transport);
 			factory->destroy(transport);
 			efree(msg);
+			/* request was built at L677 before open(); the open-failure path
+			 * returns without sending, so destroy it here to avoid leaking
+			 * request + its method/parameters copies (~248 bytes/round). */
+			php_yar_request_destroy(request);
+			/* 中途某个 entry 的 open 失败(如 tcp 端口被拒):multi 与已 add 的
+			 * 前 N 个 task(各自持有 transport + php_stream + out 缓冲)必须
+			 * 一起释放,否则整批泄漏。 */
+			multi->close(multi);
 			return 0;
 		}
 
@@ -647,17 +707,59 @@ int php_yar_concurrent_client_handle(yar_call_data_t *entry) /* {{{ */ {
 				request->id, ZSTR_VAL(request->method), (flags & YAR_PROTOCOL_PERSISTENT)? 'p' : 'r',
 				entry->uri, zend_hash_num_elements(request->parameters));
 
-		if (!transport->send(transport, request, &msg)) {
-			php_yar_client_trigger_error(1, YAR_ERR_TRANSPORT, msg);
-			transport->close(transport);
-			factory->destroy(transport);
-			efree(msg);
-			return 0;
-		}
-
 		transport->calldata(transport, entry);
 		entry->id = request->id;
-		multi->add(multi, transport);
+
+		if (is_socket) {
+			/* socket multi 路径:不调 transport->send(它是阻塞 select 循环)。
+			 * 在此打包请求(header+body, PERSISTENT=1)存进 pending_out,add 取走发送。 */
+			zend_string *packed;
+			char *pmsg = NULL;
+			yar_header_t hdr = {0};
+			yar_socket_data_t *sdata = (yar_socket_data_t *)transport->data;
+
+			packed = php_yar_request_pack(request, &pmsg);
+			if (!packed) {
+				php_yar_client_trigger_error(1, YAR_ERR_PACKAGER, pmsg ? pmsg : "pack request failed");
+				if (pmsg) efree(pmsg);
+				transport->close(transport);
+				factory->destroy(transport);
+				php_yar_request_destroy(request);
+				entry = entry->next;
+				continue;
+			}
+			php_yar_protocol_render(&hdr, request->id, "Yar TCP Client", NULL, ZSTR_LEN(packed), flags & YAR_PROTOCOL_PERSISTENT);
+			sdata->pending_out = zend_string_alloc(sizeof(yar_header_t) + ZSTR_LEN(packed), 0);
+			memcpy(ZSTR_VAL(sdata->pending_out), (char *)&hdr, sizeof(yar_header_t));
+			memcpy(ZSTR_VAL(sdata->pending_out) + sizeof(yar_header_t), ZSTR_VAL(packed), ZSTR_LEN(packed));
+			ZSTR_VAL(sdata->pending_out)[sizeof(yar_header_t) + ZSTR_LEN(packed)] = '\0';
+			zend_string_release(packed);
+
+			/* add 可能失败(fd cast 失败):失败时 pending_out 未被 add 消费、transport 未入链表,
+			 * 必须显式释放,否则泄漏 pending_out + transport + php_stream。 */
+			if (!multi->add(multi, transport)) {
+				if (sdata->pending_out) {
+					zend_string_release(sdata->pending_out);
+					sdata->pending_out = NULL;
+				}
+				php_yar_client_trigger_error(1, YAR_ERR_TRANSPORT, "failed to add socket task to multi");
+				transport->close(transport);
+				factory->destroy(transport);
+				php_yar_request_destroy(request);
+				entry = entry->next;
+				continue;
+			}
+		} else {
+			if (!transport->send(transport, request, &msg)) {
+				php_yar_client_trigger_error(1, YAR_ERR_TRANSPORT, msg);
+				transport->close(transport);
+				factory->destroy(transport);
+				efree(msg);
+				multi->close(multi);
+				return 0;
+			}
+			multi->add(multi, transport);
+		}
 		php_yar_request_destroy(request);
 		entry = entry->next;
 	}
@@ -921,9 +1023,11 @@ PHP_METHOD(yar_concurrent_client, call) {
 		return;
 	}
 
-	if (UNEXPECTED(strncasecmp(ZSTR_VAL(uri), "http://", sizeof("http://") - 1) &&
-		strncasecmp(ZSTR_VAL(uri), "https://", sizeof("https://") - 1))) {
-		php_error_docref(NULL, E_WARNING, "only http protocol is supported in concurrent client for now");
+	if (UNEXPECTED(strncasecmp(ZSTR_VAL(uri), "http://", sizeof("http://") - 1)
+		&& strncasecmp(ZSTR_VAL(uri), "https://", sizeof("https://") - 1)
+		&& strncasecmp(ZSTR_VAL(uri), "tcp://", sizeof("tcp://") - 1)
+		&& strncasecmp(ZSTR_VAL(uri), "unix://", sizeof("unix://") - 1))) {
+		php_error_docref(NULL, E_WARNING, "unsupported protocol, only http/https/tcp/unix is supported in concurrent client");
 		return;
 	}
 
